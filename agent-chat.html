@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SN Agent Chat</title>
+<style>
+  body { font-family: -apple-system, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; background: #f5f5f5; }
+  h2 { margin-bottom: 4px; }
+  #statusRow { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #555; margin-bottom: 12px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #ccc; display: inline-block; }
+  .dot.up { background: #2ecc71; }
+  .dot.down { background: #e74c3c; }
+  #controls { display: flex; gap: 10px; margin-bottom: 16px; }
+  select { font-size: 14px; padding: 8px; border-radius: 6px; border: 1px solid #ccc; flex: 0 0 200px; }
+  #chat { background: white; border-radius: 10px; padding: 16px; height: 480px; overflow-y: auto; border: 1px solid #ddd; }
+  .msg { margin: 10px 0; line-height: 1.4; white-space: pre-wrap; }
+  .user { color: #1a1a1a; font-weight: 600; }
+  .assistant { color: #2c2c2c; }
+  .trace { color: #7a7a7a; font-family: ui-monospace, monospace; font-size: 11px; background: #f8f8f8; border-left: 3px solid #ddd; padding: 6px 10px; }
+  .label { font-size: 11px; text-transform: uppercase; color: #888; display: block; margin-bottom: 2px; }
+  #inputRow { display: flex; gap: 10px; margin-top: 12px; }
+  #prompt { flex: 1; padding: 8px; border-radius: 6px; border: 1px solid #ccc; }
+  button { padding: 8px 16px; border-radius: 6px; border: none; background: #333; color: white; cursor: pointer; }
+  button:disabled { background: #999; }
+  #status { font-size: 12px; color: #999; margin-top: 6px; }
+  code { background: #eee; padding: 2px 5px; border-radius: 4px; }
+  pre { background: #eee; padding: 10px; border-radius: 6px; font-size: 12px; overflow-x: auto; }
+  #helpBtn { background: none; border: 1px solid #ccc; color: #555; padding: 3px 10px; font-size: 12px; border-radius: 12px; cursor: pointer; }
+  #helpBtn:hover { background: #eee; }
+  #overlay { display: none; position: fixed; top:0; left:0; right:0; bottom:0; background: rgba(0,0,0,0.4); align-items: center; justify-content: center; }
+  #overlay.show { display: flex; }
+  #modal { background: white; border-radius: 10px; padding: 24px 28px; max-width: 480px; box-shadow: 0 10px 40px rgba(0,0,0,0.2); max-height: 80vh; overflow-y: auto; }
+  #modal h3 { margin-top: 0; }
+  #modal button.close { margin-top: 16px; background: #333; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<h2>SN Agent Chat</h2>
+<div id="statusRow">
+  <span class="dot" id="backendDot"></span>
+  <span id="backendText">Checking backend...</span>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <span class="dot" id="ollamaDot"></span>
+  <span id="ollamaText">Checking Ollama...</span>
+  &nbsp;&nbsp;
+  <button id="helpBtn">Need help?</button>
+</div>
+
+<div id="overlay">
+  <div id="modal">
+    <h3>Checking things manually in Terminal</h3>
+    <p><strong>Is Ollama running?</strong></p>
+    <pre>curl http://localhost:11434/</pre>
+    <p>Should print: <code>Ollama is running</code>. If not, start it:</p>
+    <pre>ollama serve</pre>
+    <p>(or double-click <code>start-ollama-chat.command</code> if you use that launcher)</p>
+
+    <p><strong>Is a model loaded right now?</strong></p>
+    <pre>ollama ps</pre>
+    <p>Empty is normal if idle — it loads on first request.</p>
+
+    <p><strong>Is the backend (server.py) running?</strong></p>
+    <pre>curl http://127.0.0.1:5050/health</pre>
+    <p>Should return JSON with <code>"server":"ok"</code>. If it fails, start it:</p>
+    <pre>cd "/Users/cmayfield/Desktop/My LLMs/MacAir/sn-agent"
+source sn-agent-env/bin/activate
+python3 server.py</pre>
+
+    <p><strong>Dots are green but model dropdown says "Could not load models"?</strong></p>
+    <p>This is a CORS issue — Ollama is running, but wasn't started with browser access enabled. Fix:</p>
+    <pre>pkill ollama
+OLLAMA_ORIGINS=* ollama serve</pre>
+    <p>Then refresh this page. To avoid this going forward, always start Ollama via <code>start-ollama-chat.command</code> — it sets this automatically.</p>
+
+    <button class="close" id="closeModal">Got it</button>
+  </div>
+</div>
+
+<div id="controls">
+  <select id="model"><option value="">Loading models...</option></select>
+</div>
+
+<div id="chat"></div>
+
+<div id="inputRow">
+  <input type="text" id="prompt" placeholder="Ask the agent something...">
+  <button id="send">Send</button>
+</div>
+<div id="status"></div>
+
+<script>
+const BACKEND = 'http://127.0.0.1:5050';
+const OLLAMA = 'http://localhost:11434';
+
+const chatEl = document.getElementById('chat');
+const promptEl = document.getElementById('prompt');
+const sendBtn = document.getElementById('send');
+const modelEl = document.getElementById('model');
+const statusEl = document.getElementById('status');
+const backendDotEl = document.getElementById('backendDot');
+const backendTextEl = document.getElementById('backendText');
+const ollamaDotEl = document.getElementById('ollamaDot');
+const ollamaTextEl = document.getElementById('ollamaText');
+
+function addMessage(role, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = `<span class="label">${role}</span>${escapeHtml(text)}`;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function escapeHtml(str) {
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// Populate model dropdown directly from Ollama
+async function loadModels() {
+  try {
+    const res = await fetch(`${OLLAMA}/api/tags`);
+    const data = await res.json();
+    modelEl.innerHTML = '';
+    (data.models || []).forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.name;
+      opt.textContent = m.name;
+      modelEl.appendChild(opt);
+    });
+    if (modelEl.options.length === 0) {
+      modelEl.innerHTML = '<option value="">No models found</option>';
+    }
+  } catch (e) {
+    modelEl.innerHTML = '<option value="">Could not load models</option>';
+  }
+}
+
+// Check backend health — server.py now also reports Ollama's status
+async function checkBackend() {
+  try {
+    const res = await fetch(`${BACKEND}/health`);
+    if (!res.ok) throw new Error('bad response');
+    const data = await res.json();
+
+    // Backend itself responded, so it's up
+    backendDotEl.className = 'dot up';
+    backendTextEl.textContent = 'Backend running';
+
+    if (data.ollama === 'ok') {
+      ollamaDotEl.className = 'dot up';
+      ollamaTextEl.textContent = 'Ollama running';
+      sendBtn.disabled = false;
+    } else {
+      ollamaDotEl.className = 'dot down';
+      ollamaTextEl.textContent = 'Ollama not reachable';
+      sendBtn.disabled = true;
+    }
+    return true;
+  } catch (e) {
+    backendDotEl.className = 'dot down';
+    backendTextEl.textContent = 'Backend not reachable — run: python3 server.py';
+    ollamaDotEl.className = 'dot down';
+    ollamaTextEl.textContent = 'Unknown';
+    sendBtn.disabled = true;
+    return false;
+  }
+}
+
+async function sendMessage() {
+  const text = promptEl.value.trim();
+  if (!text) return;
+  const model = modelEl.value;
+
+  promptEl.value = '';
+  sendBtn.disabled = true;
+  statusEl.textContent = 'Agent is working...';
+
+  addMessage('user', text);
+
+  try {
+    const res = await fetch(`${BACKEND}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, model: model })
+    });
+
+    const data = await res.json();
+
+    if (data.error) {
+      addMessage('assistant', 'Error: ' + data.error);
+    } else {
+      if (data.trace && data.trace.length) {
+        const traceDiv = document.createElement('div');
+        traceDiv.className = 'msg trace';
+        traceDiv.innerHTML = '<span class="label">tool calls</span>' +
+          escapeHtml(data.trace.join('\n'));
+        chatEl.appendChild(traceDiv);
+      }
+      addMessage('assistant', data.response || '(empty response)');
+    }
+    statusEl.textContent = '';
+  } catch (err) {
+    statusEl.textContent = 'Error: ' + err.message;
+  } finally {
+    sendBtn.disabled = false;
+    promptEl.focus();
+  }
+}
+
+sendBtn.addEventListener('click', sendMessage);
+promptEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') sendMessage();
+});
+
+loadModels();
+checkBackend();
+setInterval(checkBackend, 5000);
+
+// --- Help modal ---
+document.getElementById('helpBtn').addEventListener('click', () => {
+  document.getElementById('overlay').classList.add('show');
+});
+document.getElementById('closeModal').addEventListener('click', () => {
+  document.getElementById('overlay').classList.remove('show');
+});
+document.getElementById('overlay').addEventListener('click', (e) => {
+  if (e.target.id === 'overlay') e.target.classList.remove('show');
+});
+</script>
+
+</body>
+</html>

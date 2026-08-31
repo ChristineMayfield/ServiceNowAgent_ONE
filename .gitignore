@@ -1,0 +1,13 @@
+# Secrets — never commit
+.env
+
+# Virtual environment
+sn-agent-env/
+
+# Python cruft
+__pycache__/
+*.pyc
+
+# OS cruft
+.DS_Store
+run_store.sqlite3

@@ -1,0 +1,14 @@
+# Packages needed for this project. Installed once into the venv.
+# flask        - runs server.py as a web backend
+# flask-cors   - lets the browser page (different origin) call server.py
+# requests     - used to call ServiceNow API and Ollama API
+# python-dotenv - loads .env file (credentials, config) into Python
+#
+# If this file changes, run:
+#   source sn-agent-env/bin/activate
+#   pip install -r requirements.txt
+
+flask
+flask-cors
+requests
+python-dotenv
